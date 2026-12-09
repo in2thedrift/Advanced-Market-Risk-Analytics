@@ -3,6 +3,12 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import yfinance as yf
+import plotly.express as px
+import plotly.graph_objects as go
+
+# -----------------------------------
+# PAGE CONFIGURATION
+# -----------------------------------
 
 st.set_page_config(
     page_title="Advanced Market Risk Analytics",
@@ -10,10 +16,30 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("Advanced Multi-Asset Portfolio Market Risk Analytics")
-st.caption("Portfolio Performance | Market Risk | Volatility | Stress Testing")
+st.markdown("""
+<style>
+.stApp {
+    background-color: #0B1220;
+}
+[data-testid="stMetric"] {
+    background-color: #172337;
+    border: 1px solid #263750;
+    padding: 18px;
+    border-radius: 12px;
+}
+h1, h2, h3 {
+    color: #E5EDF8;
+}
+</style>
+""", unsafe_allow_html=True)
 
-# Market series
+st.title("ADVANCED MARKET RISK ANALYTICS")
+st.caption("MULTI-ASSET PORTFOLIO | RISK MONITORING | QUANTITATIVE ANALYSIS")
+
+# -----------------------------------
+# ASSET CONFIGURATION
+# -----------------------------------
+
 tickers = {
     "S&P 500": "^GSPC",
     "NIFTY 50": "^NSEI",
@@ -23,123 +49,620 @@ tickers = {
     "USD/INR": "USDINR=X"
 }
 
-# Portfolio weights
-weights = {
+portfolio_assets = [
+    "S&P 500",
+    "NIFTY 50",
+    "Gold Futures",
+    "Crude Oil Futures",
+    "US Treasury ETF"
+]
+
+weights = pd.Series({
     "S&P 500": 0.25,
     "NIFTY 50": 0.20,
     "Gold Futures": 0.20,
     "Crude Oil Futures": 0.10,
     "US Treasury ETF": 0.25
-}
+})
 
-st.sidebar.header("Dashboard Navigation")
+INITIAL_INVESTMENT = 1_000_000
+RISK_FREE_RATE = 0.06
+TRADING_DAYS = 252
 
-page = st.sidebar.selectbox(
-    "Select Section",
+# -----------------------------------
+# DOWNLOAD AND PREPARE DATA
+# -----------------------------------
+
+@st.cache_data(ttl=3600)
+def download_market_data():
+
+    downloaded = {}
+
+    for name, ticker in tickers.items():
+
+        df = yf.download(
+            ticker,
+            period="5y",
+            auto_adjust=True,
+            progress=False
+        )
+
+        if df.empty:
+            raise ValueError(f"No data received for {name}")
+
+        close = df["Close"]
+
+        if isinstance(close, pd.DataFrame):
+            close = close.iloc[:, 0]
+
+        downloaded[name] = close
+
+    fx = downloaded["USD/INR"].ffill()
+
+    # Convert USD-denominated instruments into INR
+    inr_prices = {}
+
+    for asset in [
+        "S&P 500",
+        "Gold Futures",
+        "Crude Oil Futures",
+        "US Treasury ETF"
+    ]:
+        inr_prices[asset] = downloaded[asset] * fx
+
+    # NIFTY is already quoted in INR
+    inr_prices["NIFTY 50"] = downloaded["NIFTY 50"]
+
+    prices = pd.DataFrame(inr_prices)
+    prices["USD/INR"] = fx
+
+    prices = prices.sort_index().dropna()
+
+    return prices
+
+
+try:
+    prices = download_market_data()
+
+    returns = (
+        prices[portfolio_assets]
+        .pct_change(fill_method=None)
+        .dropna()
+    )
+
+    portfolio_returns = returns.dot(weights)
+    portfolio_returns.name = "Portfolio"
+
+    if portfolio_returns.empty:
+        raise ValueError("Insufficient common market observations.")
+
+except Exception as error:
+    st.error(f"Market data error: {error}")
+    st.stop()
+
+# -----------------------------------
+# PORTFOLIO CALCULATIONS
+# -----------------------------------
+
+wealth = (1 + portfolio_returns).cumprod()
+
+portfolio_value = INITIAL_INVESTMENT * wealth.iloc[-1]
+
+annual_return = (
+    wealth.iloc[-1] ** (TRADING_DAYS / len(portfolio_returns)) - 1
+)
+
+annual_volatility = (
+    portfolio_returns.std() * np.sqrt(TRADING_DAYS)
+)
+
+sharpe_ratio = (
+    (portfolio_returns.mean() * TRADING_DAYS - RISK_FREE_RATE)
+    / annual_volatility
+)
+
+historical_var = -portfolio_returns.quantile(0.05)
+
+tail_returns = portfolio_returns[
+    portfolio_returns <= -historical_var
+]
+
+expected_shortfall = -tail_returns.mean()
+
+running_peak = wealth.cummax()
+
+drawdown = wealth / running_peak - 1
+
+maximum_drawdown = drawdown.min()
+
+# -----------------------------------
+# SIDEBAR NAVIGATION
+# -----------------------------------
+
+st.sidebar.title("RISK TERMINAL")
+
+page = st.sidebar.radio(
+    "Select Dashboard",
     [
-        "Overview",
-        "Market Data",
-        "Portfolio Construction",
-        "Risk Analytics"
+        "Executive Overview",
+        "Portfolio Performance",
+        "Risk Analytics",
+        "Volatility Analysis",
+        "Correlation & Risk Contribution",
+        "Stress Testing & Backtesting"
     ]
 )
 
-@st.cache_data(ttl=3600)
-def download_data():
-    data = yf.download(
-        list(tickers.values()),
-        start="2021-01-01",
-        auto_adjust=True,
-        progress=False
+st.sidebar.divider()
+
+st.sidebar.metric(
+    "Initial Investment",
+    "₹10,00,000"
+)
+
+st.sidebar.caption(
+    "Data source: Yahoo Finance | Five-year historical period"
+)
+
+# -----------------------------------
+# 1. EXECUTIVE OVERVIEW
+# -----------------------------------
+
+if page == "Executive Overview":
+
+    st.subheader("Portfolio Risk Dashboard")
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric(
+        "Portfolio Value",
+        f"₹{portfolio_value:,.0f}"
     )
 
-    if isinstance(data.columns, pd.MultiIndex):
-        prices = data["Close"]
-    else:
-        prices = data[["Close"]]
+    c2.metric(
+        "Annualised Return",
+        f"{annual_return:.2%}"
+    )
 
-    prices.columns = list(tickers.keys()) if len(prices.columns) == len(tickers) else prices.columns
+    c3.metric(
+        "Annualised Volatility",
+        f"{annual_volatility:.2%}"
+    )
 
-    return prices.dropna(how="all")
+    c4.metric(
+        "Sharpe Ratio",
+        f"{sharpe_ratio:.2f}"
+    )
 
-try:
-    prices = download_data()
+    c5, c6, c7 = st.columns(3)
 
-    if page == "Overview":
-        st.subheader("Market Overview")
+    c5.metric(
+        "Historical VaR (95%)",
+        f"{historical_var:.2%}"
+    )
 
-        col1, col2, col3 = st.columns(3)
+    c6.metric(
+        "Expected Shortfall",
+        f"{expected_shortfall:.2%}"
+    )
 
-        col1.metric("Market Series", "6")
-        col2.metric("Portfolio Instruments", "5")
-        col3.metric("Initial Investment", "₹10,00,000")
+    c7.metric(
+        "Maximum Drawdown",
+        f"{maximum_drawdown:.2%}"
+    )
 
-        st.write("### Latest Available Market Prices")
-        st.dataframe(prices.tail(1), use_container_width=True)
+    st.divider()
 
-    elif page == "Market Data":
-        st.subheader("Market Price Analysis")
+    st.subheader("Portfolio Growth")
 
-        selected_asset = st.selectbox(
-            "Choose Market Series",
-            list(tickers.keys())
+    performance = INITIAL_INVESTMENT * wealth
+
+    fig = go.Figure()
+
+    fig.add_trace(go.Scatter(
+        x=performance.index,
+        y=performance.values,
+        mode="lines",
+        name="Portfolio Value",
+        line=dict(width=2.5)
+    ))
+
+    fig.update_layout(
+        template="plotly_dark",
+        height=420,
+        yaxis_title="Portfolio Value (INR)",
+        xaxis_title="Date",
+        hovermode="x unified"
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Latest Market Prices")
+
+    st.dataframe(
+        prices.tail(5),
+        use_container_width=True
+    )
+
+# -----------------------------------
+# 2. PORTFOLIO PERFORMANCE
+# -----------------------------------
+
+elif page == "Portfolio Performance":
+
+    st.subheader("Asset Performance Comparison")
+
+    selected_assets = st.multiselect(
+        "Select assets",
+        portfolio_assets,
+        default=portfolio_assets
+    )
+
+    normalized = (
+        prices[selected_assets]
+        / prices[selected_assets].iloc[0]
+        * 100
+    )
+
+    fig = px.line(
+        normalized,
+        title="Rebased Asset Performance (Base = 100)"
+    )
+
+    fig.update_layout(
+        template="plotly_dark",
+        height=500,
+        hovermode="x unified"
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Portfolio Daily Returns")
+
+    fig = px.histogram(
+        portfolio_returns,
+        nbins=60,
+        title="Distribution of Daily Portfolio Returns",
+        labels={"value": "Daily Return"}
+    )
+
+    fig.update_layout(template="plotly_dark")
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Portfolio Allocation")
+
+    allocation = weights.rename("Weight").reset_index()
+    allocation.columns = ["Asset", "Weight"]
+
+    fig = px.pie(
+        allocation,
+        names="Asset",
+        values="Weight",
+        hole=0.55,
+        title="Portfolio Weight Allocation"
+    )
+
+    fig.update_layout(template="plotly_dark")
+
+    st.plotly_chart(fig, use_container_width=True)
+
+# -----------------------------------
+# 3. RISK ANALYTICS
+# -----------------------------------
+
+elif page == "Risk Analytics":
+
+    st.subheader("Value at Risk & Expected Shortfall")
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric("95% Historical VaR", f"{historical_var:.2%}")
+    c2.metric("95% Expected Shortfall", f"{expected_shortfall:.2%}")
+    c3.metric("Maximum Drawdown", f"{maximum_drawdown:.2%}")
+
+    st.caption(
+        "VaR and Expected Shortfall are one-day historical estimates."
+    )
+
+    fig = go.Figure()
+
+    fig.add_trace(go.Histogram(
+        x=portfolio_returns,
+        nbinsx=60,
+        name="Daily Returns"
+    ))
+
+    fig.add_vline(
+        x=-historical_var,
+        line_dash="dash",
+        line_color="red",
+        annotation_text="95% VaR"
+    )
+
+    fig.update_layout(
+        template="plotly_dark",
+        title="Portfolio Return Distribution and VaR",
+        xaxis_title="Daily Return",
+        yaxis_title="Frequency"
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Drawdown Analysis")
+
+    fig = px.area(
+        drawdown * 100,
+        title="Portfolio Drawdown (%)"
+    )
+
+    fig.update_layout(template="plotly_dark")
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Risk in INR")
+
+    st.write(
+        f"Estimated one-day VaR: ₹{historical_var * portfolio_value:,.0f}"
+    )
+
+    st.write(
+        f"Estimated one-day Expected Shortfall: "
+        f"₹{expected_shortfall * portfolio_value:,.0f}"
+    )
+
+# -----------------------------------
+# 4. VOLATILITY ANALYSIS
+# -----------------------------------
+
+elif page == "Volatility Analysis":
+
+    st.subheader("Portfolio Volatility Modelling")
+
+    rolling_vol = (
+        portfolio_returns
+        .rolling(30)
+        .std() * np.sqrt(TRADING_DAYS) * 100
+    )
+
+    ewma_vol = (
+        portfolio_returns
+        .pow(2)
+        .ewm(alpha=0.06, adjust=False)
+        .mean()
+        .pow(0.5)
+        * np.sqrt(TRADING_DAYS)
+        * 100
+    )
+
+    fig = go.Figure()
+
+    fig.add_trace(go.Scatter(
+        x=rolling_vol.index,
+        y=rolling_vol,
+        name="30-Day Rolling Volatility"
+    ))
+
+    fig.add_trace(go.Scatter(
+        x=ewma_vol.index,
+        y=ewma_vol,
+        name="EWMA Volatility"
+    ))
+
+    fig.update_layout(
+        template="plotly_dark",
+        title="Rolling vs EWMA Annualised Volatility",
+        yaxis_title="Volatility (%)",
+        height=480,
+        hovermode="x unified"
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.info(
+        "EWMA uses a decay factor of 0.94. "
+        "GARCH modelling can be integrated from the validated notebook results."
+    )
+
+# -----------------------------------
+# 5. CORRELATION & RISK CONTRIBUTION
+# -----------------------------------
+
+elif page == "Correlation & Risk Contribution":
+
+    st.subheader("Asset Correlation Matrix")
+
+    correlation = returns.corr()
+
+    fig = px.imshow(
+        correlation,
+        text_auto=".2f",
+        color_continuous_scale="RdBu_r",
+        zmin=-1,
+        zmax=1,
+        title="Portfolio Asset Correlation"
+    )
+
+    fig.update_layout(template="plotly_dark")
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Portfolio Risk Contribution")
+
+    covariance = returns.cov() * TRADING_DAYS
+
+    w = weights.values
+
+    portfolio_vol = np.sqrt(
+        w @ covariance.values @ w
+    )
+
+    marginal_risk = covariance.values @ w / portfolio_vol
+
+    component_risk = w * marginal_risk
+
+    contribution = (
+        component_risk / portfolio_vol * 100
+    )
+
+    risk_table = pd.DataFrame({
+        "Asset": portfolio_assets,
+        "Portfolio Weight (%)": w * 100,
+        "Risk Contribution (%)": contribution
+    })
+
+    fig = px.bar(
+        risk_table,
+        x="Asset",
+        y="Risk Contribution (%)",
+        title="Contribution to Portfolio Volatility"
+    )
+
+    fig.update_layout(template="plotly_dark")
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.dataframe(risk_table, use_container_width=True)
+
+# -----------------------------------
+# 6. STRESS TESTING & BACKTESTING
+# -----------------------------------
+
+elif page == "Stress Testing & Backtesting":
+
+    st.subheader("Hypothetical Market Stress Scenarios")
+
+    scenarios = {
+        "Equity Market Crash": [-0.15, -0.18, 0.03, -0.12, 0.04],
+        "Inflation Shock": [-0.08, -0.10, 0.05, 0.15, -0.06],
+        "Global Recession": [-0.12, -0.14, 0.06, -0.25, 0.05],
+        "Interest Rate Shock": [-0.07, -0.06, -0.05, -0.04, -0.08]
+    }
+
+    stress_results = []
+
+    for scenario, shock in scenarios.items():
+
+        scenario_return = np.dot(
+            weights.values,
+            np.array(shock)
         )
 
-        st.line_chart(prices[selected_asset])
-
-    elif page == "Portfolio Construction":
-        st.subheader("Portfolio Allocation")
-
-        allocation = pd.DataFrame({
-            "Asset": list(weights.keys()),
-            "Weight": list(weights.values())
+        stress_results.append({
+            "Scenario": scenario,
+            "Portfolio Return (%)": scenario_return * 100,
+            "Financial Impact (INR)": scenario_return * INITIAL_INVESTMENT,
+            "Stressed Portfolio Value (INR)": (
+                INITIAL_INVESTMENT * (1 + scenario_return)
+            )
         })
 
-        st.bar_chart(allocation.set_index("Asset"))
+    stress_df = pd.DataFrame(stress_results)
 
-        st.write("### Portfolio Weights")
-        st.dataframe(allocation, use_container_width=True)
+    st.dataframe(
+        stress_df.style.format({
+            "Portfolio Return (%)": "{:.2f}%",
+            "Financial Impact (INR)": "₹{:,.0f}",
+            "Stressed Portfolio Value (INR)": "₹{:,.0f}"
+        }),
+        use_container_width=True
+    )
 
-    elif page == "Risk Analytics":
-        st.subheader("Basic Risk Analytics")
+    fig = px.bar(
+        stress_df,
+        x="Scenario",
+        y="Portfolio Return (%)",
+        color="Portfolio Return (%)",
+        title="Portfolio Stress Scenario Impact"
+    )
 
-        portfolio_assets = list(weights.keys())
+    fig.update_layout(template="plotly_dark")
 
-        returns = prices[portfolio_assets].pct_change().dropna()
+    st.plotly_chart(fig, use_container_width=True)
 
-        weight_array = np.array(list(weights.values()))
+    st.divider()
 
-        portfolio_returns = returns.dot(weight_array)
+    st.subheader("Historical VaR Backtesting")
 
-        daily_volatility = portfolio_returns.std()
-        annual_volatility = daily_volatility * np.sqrt(252)
+    rolling_var = (
+        portfolio_returns
+        .rolling(250)
+        .quantile(0.05)
+        .shift(1)
+    )
 
-        historical_var = portfolio_returns.quantile(0.05)
+    backtest = pd.DataFrame({
+        "Actual Return": portfolio_returns,
+        "VaR Threshold": rolling_var
+    }).dropna()
 
-        expected_shortfall = portfolio_returns[
-            portfolio_returns <= historical_var
-        ].mean()
+    backtest["Breach"] = (
+        backtest["Actual Return"] < backtest["VaR Threshold"]
+    )
 
-        col1, col2, col3 = st.columns(3)
+    fig = go.Figure()
 
-        col1.metric(
-            "Annual Volatility",
-            f"{annual_volatility * 100:.2f}%"
-        )
+    fig.add_trace(go.Scatter(
+        x=backtest.index,
+        y=backtest["Actual Return"] * 100,
+        name="Actual Return"
+    ))
 
-        col2.metric(
-            "Historical VaR (95%)",
-            f"{-historical_var * 100:.2f}%"
-        )
+    fig.add_trace(go.Scatter(
+        x=backtest.index,
+        y=backtest["VaR Threshold"] * 100,
+        name="95% VaR Threshold",
+        line=dict(dash="dash")
+    ))
 
-        col3.metric(
-            "Expected Shortfall (95%)",
-            f"{-expected_shortfall * 100:.2f}%"
-        )
+    breaches = backtest[backtest["Breach"]]
 
-        st.write("### Portfolio Returns")
-        st.line_chart(portfolio_returns)
+    fig.add_trace(go.Scatter(
+        x=breaches.index,
+        y=breaches["Actual Return"] * 100,
+        mode="markers",
+        name="VaR Breaches",
+        marker=dict(color="red", size=8)
+    ))
 
-except Exception as e:
-    st.error(f"Unable to load market data: {e}")
+    fig.update_layout(
+        template="plotly_dark",
+        title="Actual Returns vs Rolling Historical VaR",
+        yaxis_title="Daily Return (%)",
+        height=480
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+    breach_count = int(backtest["Breach"].sum())
+    total_days = len(backtest)
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric("Backtesting Observations", total_days)
+
+    c2.metric("VaR Breaches", breach_count)
+
+    c3.metric(
+        "Observed Breach Rate",
+        f"{breach_count / total_days:.2%}" if total_days else "N/A"
+    )
+
+    st.caption(
+        "A 95% VaR model has an expected unconditional breach rate "
+        "of approximately 5%. This is a diagnostic, not proof of model accuracy."
+    )
+
+# -----------------------------------
+# FOOTER
+# -----------------------------------
+
+st.divider()
+
+st.caption(
+    "Educational Market Risk Analytics Project | "
+    "Data source: Yahoo Finance | "
+    "Illustrative portfolio weights | Not investment advice"
+)
+
 
