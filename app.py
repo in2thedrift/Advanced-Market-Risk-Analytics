@@ -65,9 +65,58 @@ weights = pd.Series({
     "US Treasury ETF": 0.25
 })
 
-INITIAL_INVESTMENT = 1_000_000
+
+# -----------------------------------
+# USER-CONTROLLED PORTFOLIO SETTINGS
+# -----------------------------------
+
+st.sidebar.header("Portfolio Configuration")
+
+INITIAL_INVESTMENT = st.sidebar.number_input(
+    "Initial Investment (₹)",
+    min_value=10000,
+    max_value=100000000,
+    value=1000000,
+    step=50000
+)
+
+st.sidebar.subheader("Asset Allocation")
+
+default_weights = {
+    "S&P 500": 25,
+    "NIFTY 50": 20,
+    "Gold Futures": 20,
+    "Crude Oil Futures": 10,
+    "US Treasury ETF": 25
+}
+
+weights_input = {}
+
+for asset, default in default_weights.items():
+    weights_input[asset] = st.sidebar.slider(
+        asset,
+        min_value=0,
+        max_value=100,
+        value=default,
+        step=5,
+        key=f"weight_{asset}"
+    )
+
+total_weight = sum(weights_input.values())
+
+st.sidebar.write(f"Total allocation: {total_weight}%")
+
+if total_weight != 100:
+    st.sidebar.warning(
+        "Your portfolio weights must add up to 100%."
+    )
+    st.stop()
+
+weights = pd.Series(weights_input, dtype=float) / 100
+
 RISK_FREE_RATE = 0.06
 TRADING_DAYS = 252
+
 
 # -----------------------------------
 # DOWNLOAD AND PREPARE DATA
